@@ -6,7 +6,12 @@ import time
 from urllib.parse import urlparse
 from aiohttp import web
 import requests
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (
+    CopyTextButton,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Update,
+)
 from telegram.ext import (
     ApplicationBuilder,
     CommandHandler,
@@ -211,21 +216,20 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
   result = await asyncio.to_thread(lookup_mlbb_id, user_id, zone_id)
 
   if result.get("found"):
-    nickname = str(result["nickname"]).upper()
-    region = str(result["region"]).upper()
-    upper_id = formatted_id.upper()
+    nickname = str(result["nickname"])
+    region = str(result["region"])
     reply_text = (
         "🎮 *MLBB ACCOUNT FOUND*\n\n"
         f"👤 *NAME* » *{nickname}*\n"
-        f"🆔 *ID* » *{upper_id}*\n"
+        f"🆔 *ID* » *{formatted_id}*\n"
         f"🌍 *REGION* » *{region}*\n\n"
         "✅ *Checked Successfully*"
     )
     keyboard = InlineKeyboardMarkup([
         [
             InlineKeyboardButton(
-                text=upper_id,
-                switch_inline_query_current_chat=formatted_id,
+                text=f"📋 {formatted_id}",
+                copy_text=CopyTextButton(text=formatted_id),
             )
         ]
     ])
@@ -235,7 +239,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_markup=keyboard,
     )
   else:
-    err_msg = str(result.get("message", "Account not found")).upper()
+    err_msg = str(result.get("message", "Account not found"))
     await status_msg.edit_text(
         f"❌ *Check Failed*\n🆔 *ID:* *{formatted_id}*\n📌 *Reason:* *{err_msg}*",
         parse_mode="Markdown",
