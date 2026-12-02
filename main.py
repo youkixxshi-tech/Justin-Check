@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 from urllib.parse import urlparse
 from aiohttp import web
 import requests
@@ -23,6 +24,7 @@ logger = logging.getLogger(__name__)
 # Render Environment က ဖတ်မရရင် fallback အနေနဲ့ ယာယီသုံးရန် (အဆင်ပြေရင် token ကို ပြန်ဖျက်ပြီး ENV မှာပဲ ထားပါ)
 FALLBACK_BOT_TOKEN = "9040486312:AAF9WArTwi6sqWxA9YKHEORdiMEFgbsIra8"
 DEFAULT_CHECK_API_URL = "https://api.isan.eu.org/nickname/ml"
+CACHE_TTL_SECONDS = 600  # 10 minutes
 
 
 def clean_url(raw_url: str | None, fallback: str) -> str:
@@ -46,6 +48,30 @@ CHECK_API_URL = clean_url(os.getenv("CHECK_API_URL"), DEFAULT_CHECK_API_URL)
 PORT = int(os.getenv("PORT", "10000"))
 
 ID_ZONE_PATTERN = re.compile(r"(\d{5,15})\s*[\(\/\-]?\s*(\d{3,6})\)?")
+_LOOKUP_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+
+
+def get_cached_result(user_id: str, zone_id: str) -> dict | None:
+  key = (user_id, zone_id)
+  entry = _LOOKUP_CACHE.get(key)
+  if not entry:
+    return None
+  expires_at, data = entry
+  if time.monotonic() > expires_at:
+    _LOOKUP_CACHE.pop(key, None)
+    return None
+  return data
+
+
+def set_cached_result(user_id: str, zone_id: str, data: dict) -> None:
+  if not data.get("found"):
+    return
+  if len(_LOOKUP_CACHE) > 1000:
+    _LOOKUP_CACHE.clear()
+  _LOOKUP_CACHE[(user_id, zone_id)] = (
+      time.monotonic() + CACHE_TTL_SECONDS,
+      data,
+  )
 
 
 def extract_fields(payload: dict) -> tuple[str | None, str | None]:
@@ -77,55 +103,80 @@ def extract_fields(payload: dict) -> tuple[str | None, str | None]:
 
 
 def lookup_mlbb_id(user_id: str, zone_id: str) -> dict:
+  cached = get_cached_result(user_id, zone_id)
+  if cached is not None:
+    return cached
+
   headers = {
       "User-Agent": "Mozilla/5.0",
       "Accept": "application/json, text/plain, */*",
   }
-  try:
-    resp = requests.get(
-        CHECK_API_URL,
-        params={"id": user_id, "server": zone_id},
-        headers=headers,
-        timeout=15,
-    )
-    resp.raise_for_status()
 
+  for attempt in range(2):
     try:
-      data = resp.json()
-    except ValueError:
-      raw_text = resp.text.strip()
-      if raw_text and len(raw_text) < 120 and "error" not in raw_text.lower():
-        return {"found": True, "nickname": raw_text, "region": "Unknown"}
-      return {"found": False, "message": "Invalid response format"}
+      resp = requests.get(
+          CHECK_API_URL,
+          params={"id": user_id, "server": zone_id},
+          headers=headers,
+          timeout=10,
+      )
+      resp.raise_for_status()
 
-    if isinstance(data, dict) and data.get("success") is False:
-      msg = data.get("message") or data.get("error") or "Account not found"
-      return {"found": False, "message": str(msg)}
+      try:
+        data = resp.json()
+      except ValueError:
+        raw_text = resp.text.strip()
+        if raw_text and len(raw_text) < 120 and "error" not in raw_text.lower():
+          result = {
+              "found": True,
+              "nickname": raw_text,
+              "region": "Unknown",
+          }
+          set_cached_result(user_id, zone_id, result)
+          return result
+        return {"found": False, "message": "Invalid response format"}
 
-    nickname, region = extract_fields(data if isinstance(data, dict) else {})
-    if nickname:
-      return {
-          "found": True,
-          "nickname": nickname,
-          "region": region or "Unknown",
-      }
+      if isinstance(data, dict) and data.get("success") is False:
+        msg = data.get("message") or data.get("error") or "Account not found"
+        return {"found": False, "message": str(msg)}
 
-    err_msg = (
-        data.get("message") or data.get("error") or "Account not found"
-        if isinstance(data, dict)
-        else "Account not found"
-    )
-    return {"found": False, "message": str(err_msg)}
+      nickname, region = extract_fields(data if isinstance(data, dict) else {})
+      if nickname:
+        result = {
+            "found": True,
+            "nickname": nickname,
+            "region": region or "Unknown",
+        }
+        set_cached_result(user_id, zone_id, result)
+        return result
 
-  except requests.exceptions.Timeout:
-    return {"found": False, "message": "Request timed out"}
-  except requests.exceptions.HTTPError as e:
-    status_code = e.response.status_code if e.response is not None else "HTTP"
-    logger.error("HTTP error from API: %s", e)
-    return {"found": False, "message": f"API error ({status_code})"}
-  except requests.exceptions.RequestException as e:
-    logger.error("Network error calling API: %s", e)
-    return {"found": False, "message": "Check service unavailable"}
+      err_msg = (
+          data.get("message") or data.get("error") or "Account not found"
+          if isinstance(data, dict)
+          else "Account not found"
+      )
+      return {"found": False, "message": str(err_msg)}
+
+    except requests.exceptions.Timeout:
+      if attempt == 0:
+        time.sleep(0.5)
+        continue
+      return {"found": False, "message": "Request timed out"}
+    except requests.exceptions.HTTPError as e:
+      status_code = e.response.status_code if e.response is not None else "HTTP"
+      if attempt == 0 and isinstance(status_code, int) and status_code >= 500:
+        time.sleep(0.5)
+        continue
+      logger.error("HTTP error from API: %s", e)
+      return {"found": False, "message": f"API error ({status_code})"}
+    except requests.exceptions.RequestException as e:
+      if attempt == 0:
+        time.sleep(0.5)
+        continue
+      logger.error("Network error calling API: %s", e)
+      return {"found": False, "message": "Check service unavailable"}
+
+  return {"found": False, "message": "Check service unavailable"}
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -191,13 +242,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def health_handler(request: web.Request) -> web.Response:
+  logger.info("Health check received: %s %s", request.method, request.path)
   return web.Response(text="OK")
 
 
 async def run_web_server():
   app = web.Application()
-  app.router.add_get("/", health_handler)
-  app.router.add_get("/health", health_handler)
+  for path in ("/", "/health"):
+    app.router.add_get(path, health_handler)
+    app.router.add_head(path, health_handler)
   runner = web.AppRunner(app)
   await runner.setup()
   site = web.TCPSite(runner, "0.0.0.0", PORT)
