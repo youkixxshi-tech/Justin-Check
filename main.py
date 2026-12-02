@@ -6,12 +6,7 @@ import time
 from urllib.parse import urlparse
 from aiohttp import web
 import requests
-from telegram import (
-    CopyTextButton,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    Update,
-)
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     ApplicationBuilder,
     CommandHandler,
@@ -229,8 +224,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = InlineKeyboardMarkup([
         [
             InlineKeyboardButton(
-                text=f"📋 {upper_id}",
-                copy_text=CopyTextButton(text=formatted_id),
+                text=upper_id,
+                switch_inline_query_current_chat=formatted_id,
             )
         ]
     ])
