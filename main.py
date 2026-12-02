@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 import re
+from urllib.parse import urlparse
 from aiohttp import web
 import requests
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -19,13 +20,29 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Render Environment က ဖတ်မရရင် fallback အနေနဲ့ ယာယီသုံးရန် (စမ်းပြီးရင် token ကို ပြန်ဖျက်ပါ)
+# Render Environment က ဖတ်မရရင် fallback အနေနဲ့ ယာယီသုံးရန် (အဆင်ပြေရင် token ကို ပြန်ဖျက်ပြီး ENV မှာပဲ ထားပါ)
 FALLBACK_BOT_TOKEN = "9040486312:AAF9WArTwi6sqWxA9YKHEORdiMEFgbsIra8"
-BOT_TOKEN = (os.getenv("BOT_TOKEN") or FALLBACK_BOT_TOKEN).strip()
+DEFAULT_CHECK_API_URL = "https://api.isan.eu.org/nickname/ml"
 
-CHECK_API_URL = os.getenv(
-    "CHECK_API_URL", "https://api.isan.eu.org/nickname/ml"
-).strip()
+
+def clean_url(raw_url: str | None, fallback: str) -> str:
+  if not raw_url:
+    return fallback
+  text = raw_url.strip()
+  # Markdown link format [label](url) ဆိုရင် url ကိုပဲ ထုတ်ယူရန်
+  md_match = re.search(r"\((https?://[^\s\)]+)\)", text)
+  if md_match:
+    text = md_match.group(1).strip()
+  # ဘေးနားက [, ], (, ), ", ' တွေ ဖယ်ထုတ်ရန်
+  text = text.strip("[]()\"' \t\r\n")
+  parsed = urlparse(text)
+  if parsed.scheme in ("http", "https") and parsed.netloc:
+    return text
+  return fallback
+
+
+BOT_TOKEN = (os.getenv("BOT_TOKEN") or FALLBACK_BOT_TOKEN).strip()
+CHECK_API_URL = clean_url(os.getenv("CHECK_API_URL"), DEFAULT_CHECK_API_URL)
 PORT = int(os.getenv("PORT", "10000"))
 
 ID_ZONE_PATTERN = re.compile(r"(\d{5,15})\s*[\(\/\-]?\s*(\d{3,6})\)?")
@@ -69,7 +86,7 @@ def lookup_mlbb_id(user_id: str, zone_id: str) -> dict:
         CHECK_API_URL,
         params={"id": user_id, "server": zone_id},
         headers=headers,
-        timeout=12,
+        timeout=15,
     )
     resp.raise_for_status()
 
@@ -117,7 +134,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
   await update.message.reply_text(
       "🎮 *MLBB ID Checker Bot Ready!*\n\n"
       "ID နဲ့ Zone ကို ဒီလို ပို့ပေးပါ —\n"
-      "`757307827 (12040)`",
+      "`1503905015 16299`",
       parse_mode="Markdown",
   )
 
@@ -205,7 +222,7 @@ async def main():
   await tg_app.initialize()
   await tg_app.start()
   await tg_app.updater.start_polling(drop_pending_updates=True)
-  logger.info("Telegram Bot polling started.")
+  logger.info("Telegram Bot polling started using API: %s", CHECK_API_URL)
 
   while True:
     await asyncio.sleep(3600)
