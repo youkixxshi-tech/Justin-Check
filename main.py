@@ -20,7 +20,6 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 BOT_TOKEN = os.getenv("9040486312:AAF9WArTwi6sqWxA9YKHEORdiMEFgbsIra8", "").strip()
-# လိုအပ်ရင် Render Environment Variables မှာ CHECK_API_URL ထည့်နိုင်ပါတယ်
 CHECK_API_URL = os.getenv(
     "CHECK_API_URL", "https://api.isan.eu.org/nickname/ml"
 ).strip()
@@ -30,49 +29,95 @@ PORT = int(os.getenv("PORT", "10000"))
 ID_ZONE_PATTERN = re.compile(r"(\d{5,15})\s*[\(\/\-]?\s*(\d{3,6})\)?")
 
 
+def extract_fields(payload: dict) -> tuple[str | None, str | None]:
+  """JSON response ထဲက nickname နဲ့ region ကို စစ်ထုတ်ခြင်း"""
+  if not isinstance(payload, dict):
+    return None, None
+
+  nested = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+
+  nickname = (
+      payload.get("name")
+      or payload.get("nickname")
+      or payload.get("username")
+      or nested.get("name")
+      or nested.get("nickname")
+      or nested.get("username")
+  )
+  region = (
+      payload.get("region")
+      or payload.get("country")
+      or payload.get("server_region")
+      or nested.get("region")
+      or nested.get("country")
+      or nested.get("server_region")
+  )
+  return (
+      str(nickname).strip() if nickname else None,
+      str(region).strip() if region else None,
+  )
+
+
 def lookup_mlbb_id(user_id: str, zone_id: str) -> dict:
-  """External API ကို ခေါ်ပြီး nickname နဲ့ region ပြန်ထုတ်ခြင်း"""
+  """api.isan.eu.org/nickname/ml ကို ခေါ်ပြီး result ပြန်ထုတ်ခြင်း"""
+  headers = {
+      "User-Agent": "Mozilla/5.0",
+      "Accept": "application/json, text/plain, */*",
+  }
   try:
     resp = requests.get(
         CHECK_API_URL,
-        params={"id": user_id, "zone": zone_id},
+        params={"id": user_id, "server": zone_id},
+        headers=headers,
         timeout=12,
     )
     resp.raise_for_status()
-    data = resp.json()
 
-    # API response structure အလိုက် key များ ညှိယူခြင်း
-    nickname = (
-        data.get("nickname")
-        or data.get("name")
-        or (data.get("data", {}) if isinstance(data.get("data"), dict) else {}).get("nickname")
-    )
-    region = (
-        data.get("region")
-        or data.get("country")
-        or (data.get("data", {}) if isinstance(data.get("data"), dict) else {}).get("region")
-        or "Unknown"
-    )
+    try:
+      data = resp.json()
+    except ValueError:
+      raw_text = resp.text.strip()
+      if raw_text and len(raw_text) < 120 and "error" not in raw_text.lower():
+        return {"found": True, "nickname": raw_text, "region": "Unknown"}
+      return {"found": False, "message": "Invalid response format"}
 
+    # Success flag ပါလာပြီး false ဖြစ်နေရင်
+    if isinstance(data, dict) and data.get("success") is False:
+      msg = data.get("message") or data.get("error") or "Account not found"
+      return {"found": False, "message": str(msg)}
+
+    nickname, region = extract_fields(data if isinstance(data, dict) else {})
     if nickname:
       return {
           "found": True,
-          "nickname": str(nickname).strip(),
-          "region": str(region).strip(),
+          "nickname": nickname,
+          "region": region or "Unknown",
       }
-    return {"found": False, "message": "Account not found"}
 
+    err_msg = (
+        data.get("message") or data.get("error") or "Account not found"
+        if isinstance(data, dict)
+        else "Account not found"
+    )
+    return {"found": False, "message": str(err_msg)}
+
+  except requests.exceptions.Timeout:
+    return {"found": False, "message": "Request timed out"}
+  except requests.exceptions.HTTPError as e:
+    status_code = e.response.status_code if e.response is not None else "HTTP"
+    logger.error("HTTP error from API: %s", e)
+    return {"found": False, "message": f"API error ({status_code})"}
   except requests.exceptions.RequestException as e:
-    logger.error("API request error: %s", e)
-    return {"found": False, "message": "Check service temporarily unavailable"}
-  except ValueError:
-    return {"found": False, "message": "Invalid response from check service"}
+    logger.error("Network error calling API: %s", e)
+    return {"found": False, "message": "Check service unavailable"}
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+  if not update.message:
+    return
   await update.message.reply_text(
-      "🎮 MLBB ID Checker Bot Ready!\n\n"
-      "ID နှင့် Zone ကို ဒီလို ပို့ပေးပါ —\n"
+      "🎮 *MLBB ID Checker Bot Ready!*\n\n"
+      "ID နဲ့ Zone ကို ဒီလို ပို့ပေးပါ —\n"
       "`757307827 (12040)`",
       parse_mode="Markdown",
   )
@@ -85,7 +130,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
   text = update.message.text.strip()
   match = ID_ZONE_PATTERN.search(text)
   if not match:
-    return  # ID + Zone ပုံစံ မဟုတ်ရင် လျစ်လျူရှုထားမယ်
+    return
 
   user_id = match.group(1)
   zone_id = match.group(2)
@@ -109,9 +154,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "✅ *Checked Successfully*"
     )
     keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton(text=formatted_id, switch_inline_query_current_chat=formatted_id)]
+        [
+            InlineKeyboardButton(
+                text=formatted_id,
+                switch_inline_query_current_chat=formatted_id,
+            )
+        ]
     ])
-    await status_msg.edit_text(reply_text, parse_mode="Markdown", reply_markup=keyboard)
+    await status_msg.edit_text(
+        reply_text,
+        parse_mode="Markdown",
+        reply_markup=keyboard,
+    )
   else:
     err_msg = result.get("message", "Account not found")
     await status_msg.edit_text(
@@ -143,14 +197,15 @@ async def main():
 
   tg_app = ApplicationBuilder().token(BOT_TOKEN).build()
   tg_app.add_handler(CommandHandler("start", start_command))
-  tg_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+  tg_app.add_handler(
+      MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message)
+  )
 
   await tg_app.initialize()
   await tg_app.start()
   await tg_app.updater.start_polling(drop_pending_updates=True)
   logger.info("Telegram Bot polling started.")
 
-  # Render Web Service မှာ ဆက်လက် Run နေစေရန်
   while True:
     await asyncio.sleep(3600)
 
