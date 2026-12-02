@@ -250,7 +250,6 @@ async def run_web_server():
   app = web.Application()
   for path in ("/", "/health"):
     app.router.add_get(path, health_handler)
-    app.router.add_head(path, health_handler)
   runner = web.AppRunner(app)
   await runner.setup()
   site = web.TCPSite(runner, "0.0.0.0", PORT)
