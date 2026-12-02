@@ -19,18 +19,19 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-BOT_TOKEN = os.getenv("9040486312:AAF9WArTwi6sqWxA9YKHEORdiMEFgbsIra8", "").strip()
+# Render Environment က ဖတ်မရရင် fallback အနေနဲ့ ယာယီသုံးရန် (စမ်းပြီးရင် token ကို ပြန်ဖျက်ပါ)
+FALLBACK_BOT_TOKEN = "9040486312:AAF9WArTwi6sqWxA9YKHEORdiMEFgbsIra8"
+BOT_TOKEN = (os.getenv("BOT_TOKEN") or FALLBACK_BOT_TOKEN).strip()
+
 CHECK_API_URL = os.getenv(
     "CHECK_API_URL", "https://api.isan.eu.org/nickname/ml"
 ).strip()
 PORT = int(os.getenv("PORT", "10000"))
 
-# ဥပမာ - "757307827 (12040)" သို့မဟုတ် "757307827 12040" ကို ဖမ်းယူခြင်း
 ID_ZONE_PATTERN = re.compile(r"(\d{5,15})\s*[\(\/\-]?\s*(\d{3,6})\)?")
 
 
 def extract_fields(payload: dict) -> tuple[str | None, str | None]:
-  """JSON response ထဲက nickname နဲ့ region ကို စစ်ထုတ်ခြင်း"""
   if not isinstance(payload, dict):
     return None, None
 
@@ -59,7 +60,6 @@ def extract_fields(payload: dict) -> tuple[str | None, str | None]:
 
 
 def lookup_mlbb_id(user_id: str, zone_id: str) -> dict:
-  """api.isan.eu.org/nickname/ml ကို ခေါ်ပြီး result ပြန်ထုတ်ခြင်း"""
   headers = {
       "User-Agent": "Mozilla/5.0",
       "Accept": "application/json, text/plain, */*",
@@ -81,7 +81,6 @@ def lookup_mlbb_id(user_id: str, zone_id: str) -> dict:
         return {"found": True, "nickname": raw_text, "region": "Unknown"}
       return {"found": False, "message": "Invalid response format"}
 
-    # Success flag ပါလာပြီး false ဖြစ်နေရင်
     if isinstance(data, dict) and data.get("success") is False:
       msg = data.get("message") or data.get("error") or "Account not found"
       return {"found": False, "message": str(msg)}
@@ -190,8 +189,10 @@ async def run_web_server():
 
 
 async def main():
-  if not BOT_TOKEN:
-    raise RuntimeError("BOT_TOKEN environment variable is missing!")
+  if not BOT_TOKEN or BOT_TOKEN == "YOUR_BOT_TOKEN_HERE":
+    raise RuntimeError(
+        "BOT_TOKEN is missing! Set BOT_TOKEN env var or FALLBACK_BOT_TOKEN."
+    )
 
   await run_web_server()
 
