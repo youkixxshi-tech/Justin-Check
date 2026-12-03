@@ -68,6 +68,10 @@ ID_ZONE_PATTERN = re.compile(r"(\d{5,15})\s*[\(\/\-]?\s*(\d{3,6})\)?")
 _LOOKUP_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
 
 
+def escape_md(value: str) -> str:
+  return re.sub(r"([_*`\[])", r"\\\1", value)
+
+
 def get_cached_result(user_id: str, zone_id: str) -> dict | None:
   key = (user_id, zone_id)
   entry = _LOOKUP_CACHE.get(key)
@@ -208,10 +212,14 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-  if not update.message or not update.message.text:
+  if not update.message:
     return
 
-  text = update.message.text.strip()
+  raw_text = update.message.text or update.message.caption
+  if not raw_text:
+    return
+
+  text = raw_text.strip()
   match = ID_ZONE_PATTERN.search(text)
   if not match:
     return
@@ -221,19 +229,20 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
   formatted_id = f"{user_id} ({zone_id})"
 
   status_msg = await update.message.reply_text(
-      f"🔎 Checking *{formatted_id}*...",
+      f"🔎 Checking *{escape_md(formatted_id)}*...",
       parse_mode="Markdown",
   )
 
   result = await asyncio.to_thread(lookup_mlbb_id, user_id, zone_id)
 
   if result.get("found"):
-    nickname = str(result["nickname"])
-    region = str(result["region"])
+    nickname = escape_md(str(result["nickname"]))
+    region = escape_md(str(result["region"]))
+    safe_id = escape_md(formatted_id)
     reply_text = (
         "🎮 *MLBB ACCOUNT FOUND*\n\n"
         f"👤 *NAME* » *{nickname}*\n"
-        f"🆔 *ID* » *{formatted_id}*\n"
+        f"🆔 *ID* » *{safe_id}*\n"
         f"🌍 *REGION* » *{region}*\n\n"
         "✅ *Checked Successfully*"
     )
@@ -251,9 +260,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_markup=keyboard,
     )
   else:
-    err_msg = str(result.get("message", "Account not found"))
+    err_msg = escape_md(str(result.get("message", "Account not found")))
+    safe_id = escape_md(formatted_id)
     await status_msg.edit_text(
-        f"❌ *Check Failed*\n🆔 *ID:* *{formatted_id}*\n📌 *Reason:* *{err_msg}*",
+        f"❌ *Check Failed*\n🆔 *ID:* *{safe_id}*\n📌 *Reason:* *{err_msg}*",
         parse_mode="Markdown",
     )
 
@@ -300,7 +310,10 @@ async def main():
   tg_app = ApplicationBuilder().token(BOT_TOKEN).build()
   tg_app.add_handler(CommandHandler("start", start_command))
   tg_app.add_handler(
-      MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message)
+      MessageHandler(
+          (filters.TEXT | filters.PHOTO) & ~filters.COMMAND,
+          handle_message,
+      )
   )
 
   await tg_app.initialize()
